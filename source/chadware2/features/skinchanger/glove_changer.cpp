@@ -38,6 +38,9 @@ namespace
     std::uint8_t g_lastTeam = 0xFF;
 
     bool g_appliedCustomGloves = false;
+    int g_reapplyFrames = 0;
+    int g_mismatchFrames = 0;
+    bool g_retouchedMismatch = false;
 
     SetBodyGroupFn GetSetBodyGroup()
     {
@@ -194,6 +197,9 @@ namespace
         g_lastWear = -1.0f;
         g_lastSpawnTime = -1.0f;
         g_lastTeam = 0xFF;
+        g_reapplyFrames = 0;
+        g_mismatchFrames = 0;
+        g_retouchedMismatch = false;
     }
 }
 bool GloveChanger::ApplyTo(C_CSPlayerPawn* pawn, int definition, int paintKit, int seed, float wear)
@@ -269,8 +275,40 @@ void GloveChanger::Run(C_CSPlayerPawn* localPawn)
         spawnTime != g_lastSpawnTime ||
         team != g_lastTeam;
 
-    if (!stateChanged && !g_forceUpdate.load(std::memory_order_acquire))
+    C_EconItemView* liveItem = localPawn->m_EconGloves();
+    const bool rejected = customSelection && (
+        !liveItem ||
+        !liveItem->m_bInitialized() ||
+        liveItem->m_iItemDefinitionIndex() != definitionIndex ||
+        liveItem->m_iItemIDHigh() != 0xFFFFFFFFu);
+
+    if (rejected)
+    {
+        ++g_mismatchFrames;
+        // The item view is being put back to the stock gloves. One model retouch
+        // is what an agent change does; after that, keep writing the glove item.
+        if (g_mismatchFrames >= 8 && !g_retouchedMismatch)
+        {
+            g_retouchedMismatch = true;
+            SkinChanger::RetouchPawnModel(localPawn);
+            g_reapplyFrames = 32;
+        }
+    }
+    else
+    {
+        g_mismatchFrames = 0;
+        g_retouchedMismatch = false;
+    }
+
+    if (stateChanged)
+        g_reapplyFrames = 32;
+
+    const bool force = g_forceUpdate.load(std::memory_order_acquire);
+    if (!stateChanged && !force && !rejected && g_reapplyFrames <= 0)
         return;
+
+    if (g_reapplyFrames > 0)
+        --g_reapplyFrames;
 
     if (!ApplyGloves(localPawn, definitionIndex, paintKit, seed, wear))
         return;

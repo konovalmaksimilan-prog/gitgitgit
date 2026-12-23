@@ -1288,7 +1288,11 @@ void RenderMediaWindow() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(padX, padY));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14.f);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, glassBg);
-    ImGui::Begin(titleId, &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    const bool mediaInteract = MediaWindow::alt_held();
+    ImGuiWindowFlags playerFlags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+    if (!mediaInteract)
+        playerFlags |= ImGuiWindowFlags_NoInputs;
+    ImGui::Begin(titleId, &open, playerFlags);
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(2);
 
@@ -1326,10 +1330,16 @@ void RenderMediaWindow() {
         && mouse.x >= pos.x && mouse.x < pos.x + size.x
         && mouse.y >= pos.y + size.y - 1.f
         && mouse.y < pos.y + size.y + dropGap + dropH;
-    const bool hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    const bool hovered = mediaInteract && ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
     const bool down = ImGui::IsMouseDown(ImGuiMouseButton_Left) || ImGui::IsMouseDown(ImGuiMouseButton_Right);
     static bool latched = false;
-    if (hovered || overDrop || volumeDrag || glassDrag)
+    if (!mediaInteract)
+    {
+        latched = false;
+        volumeDrag = false;
+        glassDrag = false;
+    }
+    else if (hovered || overDrop || volumeDrag || glassDrag)
         latched = true;
     else if (!down)
         latched = false;
@@ -1406,7 +1416,9 @@ void RenderMediaWindow() {
     ImGui::InvisibleButton("##PlayerSeek", ImVec2(textW, lineH + 12.f));
     static bool dragging = false;
     static float dragFrac = 0.f;
-    if (info.session && info.can_seek && info.duration > 0.0)
+    if (!mediaInteract)
+        dragging = false;
+    else if (info.session && info.can_seek && info.duration > 0.0)
     {
         if (ImGui::IsItemActivated())
             dragging = true;

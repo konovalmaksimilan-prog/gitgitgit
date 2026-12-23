@@ -1,8 +1,8 @@
 #pragma once
 // Floating media window. Hooks and WndProc read this without pulling ImGui.
-// `capture` means the cursor is over the window or a drag/resize is in progress.
-// Holding Alt frees the cursor even before the first hover: CS2's relative mouse
-// mode pins it to the center, so a hover cannot start otherwise.
+// The player is clickable only while Alt is held. A plain hover must not unlock
+// the cursor: in a match the buy menu owns the cursor, and taking it on hover
+// then forcing relative mouse back on makes that cursor disappear.
 #include <Windows.h>
 #include <atomic>
 
@@ -14,10 +14,24 @@ inline std::atomic<float> x{ 0.f };
 inline std::atomic<float> y{ 0.f };
 inline std::atomic<float> w{ 0.f };
 inline std::atomic<float> h{ 0.f };
+// Last value the game passed to IsRelativeMouseMode, before our override.
+// Restoring relative mouse is correct in a match, and wrong while the buy menu
+// (or any other game UI) has asked for a cursor.
+inline std::atomic<bool> game_wants_relative{ true };
 
 inline bool alt_held()
 {
     return (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+}
+
+inline void note_game_relative(bool active)
+{
+    game_wants_relative.store(active, std::memory_order_relaxed);
+}
+
+inline bool should_restore_relative()
+{
+    return game_wants_relative.load(std::memory_order_relaxed);
 }
 
 inline void set_rect(float px, float py, float pw, float ph)
@@ -37,15 +51,12 @@ inline bool hit(float px, float py)
     return W > 1.f && H > 1.f && px >= X && py >= Y && px < X + W && py < Y + H;
 }
 
-// Menu-closed cursor unlock. Alt is checked here so the lock drops the same
-// frame the key goes down, before the render thread has seen a hover.
+// Cursor unlock for the floating player. Alt only: hover must not steal the
+// buy-menu cursor. Alt is checked here so the lock drops the same frame the
+// key goes down, before the render thread has seen a hover.
 inline bool wants_cursor()
 {
-    if (!enabled.load(std::memory_order_relaxed))
-        return false;
-    if (alt_held())
-        return true;
-    return capture.load(std::memory_order_relaxed);
+    return enabled.load(std::memory_order_relaxed) && alt_held();
 }
 
 } // namespace MediaWindow

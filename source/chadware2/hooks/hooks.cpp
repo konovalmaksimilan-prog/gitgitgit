@@ -159,6 +159,16 @@ namespace
         }
         else
         {
+            // Bit 31 of the low item id marks an item we created (InventorySync::NextItemId).
+            // Copying a real Steam gun into the skinchanger makes the next force update
+            // rebuild it with an empty paint kit, and the model comes back flat gray.
+            const bool localFake = (static_cast<std::uint32_t>(id) & 0x80000000u) != 0;
+            if (!localFake)
+            {
+                InventorySync::NotifyExternalEquip(teamIdx, kind, def, 0, slot);
+                return result;
+            }
+
             lo.weapons[def] = skin;
         }
 
@@ -241,6 +251,8 @@ void* H::hkIsRelativeMouseMode(void* instance, bool active)
 {
     CallbackGuard scope(ActiveCallbacks);
     const auto original = IsRelativeMouseMode.GetOriginal();
+
+    MediaWindow::note_game_relative(active);
 
     if (chadware.renderer.menu.showMenu || MediaWindow::wants_cursor())
         return original(instance, false);

@@ -114,7 +114,7 @@ LRESULT __stdcall WndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPar
             const bool isMenuOpen = chadware.renderer.menu.showMenu;
             if (isMenuOpen || MediaWindow::wants_cursor())
                 M::CallVFunc<int, 76U>(I::InputSystem, false);
-            else if (I::EngineClient && I::EngineClient->in_game())
+            else if (I::EngineClient && I::EngineClient->in_game() && MediaWindow::should_restore_relative())
                 M::CallVFunc<int, 76U>(I::InputSystem, true);
         }
         return 0;
@@ -133,9 +133,8 @@ LRESULT __stdcall WndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPar
     }
     else if (MediaWindow::enabled.load(std::memory_order_relaxed) && g_ImGuiReady.load(std::memory_order_acquire))
     {
-        // Menu is closed. Forward the mouse to the floating player and swallow it so the game
-        // does not shoot, but never swallow the keyboard (INSERT / movement keys still reach CS2).
-        // Alt frees the cursor (see MediaWindow::wants_cursor); while it is held the view must not turn.
+        // Menu is closed. The floating player takes the mouse only while Alt is held.
+        // A hover during the buy menu must not swallow clicks or unlock the cursor.
         const bool mouse = IsMouseInputMessage(uMsg);
         bool over = false;
         if (mouse && uMsg != WM_INPUT && uMsg != WM_MOUSEWHEEL && uMsg != WM_MOUSEHWHEEL)
@@ -146,14 +145,14 @@ LRESULT __stdcall WndProc(const HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lPar
         }
         const bool cap = MediaWindow::capture.load(std::memory_order_relaxed);
         const bool alt = MediaWindow::alt_held();
-        if (alt || cap || over)
+        if (alt && (cap || over))
         {
             {
                 std::lock_guard<std::recursive_mutex> lock(g_ImGuiMutex);
                 if (ImGui::GetCurrentContext())
                     ImGui_ImplWin32_WndProcHandler(hWnd, uMsg, wParam, lParam);
             }
-            if (mouse && (over || cap || alt))
+            if (mouse)
                 return 0;
         }
     }
@@ -622,8 +621,9 @@ HRESULT __stdcall hkPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
             Bhop::Poll();
             chadware.renderer.menu.render();
 
-            // The relative-mouse hook only applies when the game calls it. Alt / hover does not, so
-            // push the same vfunc the INSERT toggle uses when the floating player needs the cursor.
+            // The relative-mouse hook only applies when the game calls it. Alt does not, so
+            // push the same vfunc the INSERT toggle uses while the player needs the cursor.
+            // Do not force relative mouse back on if the game itself wants a cursor (buy menu).
             if (I::InputSystem)
             {
                 static bool wasFree = false;
@@ -632,7 +632,7 @@ HRESULT __stdcall hkPresent(IDXGISwapChain* pSwapChain, UINT SyncInterval, UINT 
                 {
                     if (freeCursor)
                         M::CallVFunc<int, 76U>(I::InputSystem, false);
-                    else if (I::EngineClient && I::EngineClient->in_game())
+                    else if (I::EngineClient && I::EngineClient->in_game() && MediaWindow::should_restore_relative())
                         M::CallVFunc<int, 76U>(I::InputSystem, true);
                     wasFree = freeCursor;
                 }

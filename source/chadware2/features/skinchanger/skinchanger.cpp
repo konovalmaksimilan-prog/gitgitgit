@@ -18,6 +18,7 @@
 #include <cstring>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <chadware2/utils/math/vector/vector.h>
@@ -92,6 +93,8 @@ namespace
     std::string g_completedAgentModel;
     bool g_agentGloveRefreshPending = false;
     int g_gloveDeferFrames = 0;
+    C_CSPlayerPawn* g_gloveMeshPawn = nullptr;
+    float g_gloveMeshSpawn = -1.0f;
 
     bool IsErrorPlayerModelName(const std::string& modelName)
     {
@@ -271,6 +274,8 @@ namespace
         g_completedAgentModel.clear();
         g_agentGloveRefreshPending = false;
         g_gloveDeferFrames = 0;
+        g_gloveMeshPawn = nullptr;
+        g_gloveMeshSpawn = -1.0f;
         g_forceAgentUpdate.store(true, std::memory_order_release);
         g_defaultRestoredAtTick = 0;
         g_lastDefaultModelCallTick = 0;
@@ -281,6 +286,9 @@ namespace
     std::atomic_int g_updateFrames{FORCE_UPDATE_FRAMES};
     std::vector<CBaseHandle> g_lastWeaponHandles;
     std::unordered_map<std::uintptr_t, std::uint64_t> g_lastAppliedGunConfigHash;
+    // Weapons whose item view we replaced. A Steam skin that we never touched must
+    // stay on the game's own material path; forcing paint kit 0 turns it flat gray.
+    std::unordered_set<std::uintptr_t> g_overriddenGuns;
 
     struct AppliedKeychainState
     {
@@ -623,6 +631,49 @@ namespace
         }
     }
 
+    void PruneOverriddenGuns(const std::vector<CBaseHandle>& currentWeaponHandles)
+    {
+        for (auto it = g_overriddenGuns.begin(); it != g_overriddenGuns.end();)
+        {
+            bool stillPresent = false;
+
+            for (const CBaseHandle& handle : currentWeaponHandles)
+            {
+                C_CSWeaponBase* weapon = GetWeaponFromHandle(handle);
+
+                if (reinterpret_cast<std::uintptr_t>(weapon) == *it)
+                {
+                    stillPresent = true;
+                    break;
+                }
+            }
+
+            if (stillPresent)
+                ++it;
+            else
+                it = g_overriddenGuns.erase(it);
+        }
+    }
+
+    void ReleaseGunOverride(const CBaseHandle& weaponHandle, C_CSWeaponBase* weapon, C_EconItemView* item, std::uintptr_t weaponKey, bool hadKeychain, bool& didUpdate)
+    {
+        if (!hadKeychain && !g_overriddenGuns.contains(weaponKey))
+            return;
+
+        if (hadKeychain)
+        {
+            PendingKeychainOperation pending{};
+            pending.weaponHandle = weaponHandle;
+            pending.desired = AppliedKeychainState{};
+            g_pendingKeychainOperations[weaponKey] = pending;
+        }
+
+        SkinApplication::RestoreInventorySkin(weapon, item);
+        SkinApplication::ClearHudWeaponIconFor(weapon);
+        g_overriddenGuns.erase(weaponKey);
+        didUpdate = true;
+    }
+
     void ProcessGun(const CBaseHandle& weaponHandle, C_CSWeaponBase* weapon, C_EconItemView* item, C_CSPlayerPawn* localPawn, std::uint16_t definitionIndex, bool forceUpdate, bool& didUpdate)
     {
         if (!weapon || !item || !localPawn)
@@ -630,25 +681,16 @@ namespace
 
         const std::uintptr_t weaponKey = reinterpret_cast<std::uintptr_t>(weapon);
         const auto configIt = Config::GameLive().weapons.find(definitionIndex);
+        const bool hasConfig = configIt != Config::GameLive().weapons.end();
+        const bool custom = hasConfig && configIt->second.enabled && HasCustomGunConfiguration(configIt->second);
 
-        if (configIt == Config::GameLive().weapons.end())
+        if (!custom)
         {
             const auto keychainIt = g_lastAppliedKeychainState.find(weaponKey);
             const bool hadKeychain =
                 keychainIt != g_lastAppliedKeychainState.end() && keychainIt->second.effective;
 
-            if (hadKeychain)
-            {
-                PendingKeychainOperation pending{};
-                pending.weaponHandle = weaponHandle;
-                pending.desired = AppliedKeychainState{};
-                g_pendingKeychainOperations[weaponKey] = pending;
-
-                SkinApplication::ApplyDefault(weapon, item, localPawn, SkinApplication::ItemKind::Weapon);
-                SkinApplication::ClearHudWeaponIconFor(weapon);
-                didUpdate = true;
-            }
-
+            ReleaseGunOverride(weaponHandle, weapon, item, weaponKey, hadKeychain, didUpdate);
             g_lastAppliedGunConfigHash.erase(weaponKey);
             return;
         }
@@ -656,31 +698,6 @@ namespace
         const Config::item_skin_t& config = configIt->second;
         const AppliedKeychainState desiredKeychain = GetDesiredKeychainState(config);
         const bool keychainStateChanged = !IsAppliedKeychainStateCurrent(weaponKey, desiredKeychain);
-
-        if (!config.enabled || !HasCustomGunConfiguration(config))
-        {
-            const auto keychainIt = g_lastAppliedKeychainState.find(weaponKey);
-            const bool hadKeychain =
-                keychainIt != g_lastAppliedKeychainState.end() && keychainIt->second.effective;
-
-            if (hadKeychain)
-            {
-                PendingKeychainOperation pending{};
-                pending.weaponHandle = weaponHandle;
-                pending.desired = AppliedKeychainState{};
-                g_pendingKeychainOperations[weaponKey] = pending;
-            }
-
-            if (forceUpdate || hadKeychain || !SkinApplication::IsDefaultState(weapon, item, SkinApplication::ItemKind::Weapon))
-            {
-                SkinApplication::ApplyDefault(weapon, item, localPawn, SkinApplication::ItemKind::Weapon);
-                SkinApplication::ClearHudWeaponIconFor(weapon);
-                didUpdate = true;
-            }
-
-            g_lastAppliedGunConfigHash.erase(weaponKey);
-            return;
-        }
 
         const std::uint64_t configHash = ComputeGunConfigHash(config);
         const auto hashIt = g_lastAppliedGunConfigHash.find(weaponKey);
@@ -700,6 +717,7 @@ namespace
         SkinApplication::Apply(weapon, item, config, localPawn, SkinApplication::ItemKind::Weapon);
         SkinApplication::ClearHudWeaponIconFor(weapon);
 
+        g_overriddenGuns.insert(weaponKey);
         g_lastAppliedGunConfigHash[weaponKey] = configHash;
         didUpdate = true;
     }
@@ -750,6 +768,7 @@ void SkinChanger::Run()
         g_updateFrames.store(FORCE_UPDATE_FRAMES, std::memory_order_release);
         g_lastWeaponHandles.clear();
         g_lastAppliedGunConfigHash.clear();
+        g_overriddenGuns.clear();
         g_lastAppliedKeychainState.clear();
         g_pendingKeychainOperations.clear();
         ResetKnifeDefaultRefresh();
@@ -782,6 +801,7 @@ void SkinChanger::Run()
         g_lastWeaponHandles = currentWeaponHandles;
         g_lastAppliedGunConfigHash.clear();
         PruneAppliedKeychainState(currentWeaponHandles);
+        PruneOverriddenGuns(currentWeaponHandles);
         g_updateFrames.store(FORCE_UPDATE_FRAMES, std::memory_order_release);
         ResetKnifeDefaultRefresh();
     }
@@ -1044,24 +1064,42 @@ void SkinChanger::RunGloveChanger()
     if (!localPawn || localPawn->m_iHealth() <= 0)
         return;
 
+    const bool glovesSelected = Config::GameLive().enabled && Config::GameLive().gloveDefinition != 0;
+    const float spawnTime = localPawn->m_flLastSpawnTimeIndex();
+    const bool newLife = localPawn != g_gloveMeshPawn || spawnTime != g_gloveMeshSpawn;
+    // The glove mesh is rebuilt by SetModel. An agent change does that, which is why
+    // gloves only appeared after swapping agents. Retouch the current model once per
+    // life (or the first time gloves are selected) when no agent swap is in progress.
+    if (glovesSelected && newLife && g_agentApplyAttempts == 0 && g_pendingAgentDefinition == 0)
+    {
+        g_gloveMeshPawn = localPawn;
+        g_gloveMeshSpawn = spawnTime;
+        if (RetouchPawnModel(localPawn))
+        {
+            if (const char* model = GetCurrentPlayerModelName(localPawn))
+                g_completedAgentModel = model;
+        }
+        g_agentGloveRefreshPending = true;
+        g_gloveDeferFrames = 0;
+    }
+
     // An agent model call makes the game rebuild stock gloves over ours.
-    // Wait until that model has settled and the game has consumed its flag,
-    // but never block the initial equip on a flag the game is not clearing.
+    // Wait until that model has settled, but keep applying so a single write
+    // is not thrown away by the next networked glove update.
     if (g_agentGloveRefreshPending)
     {
         const char* currentModel = GetCurrentPlayerModelName(localPawn);
         const bool modelSettled = currentModel && !g_completedAgentModel.empty() && g_completedAgentModel == currentModel;
         const bool gameStillRebuilding = localPawn->m_bNeedToReApplyGloves();
 
-        if ((!modelSettled || gameStillRebuilding) && g_gloveDeferFrames < 20)
+        if ((modelSettled && !gameStillRebuilding) || g_gloveDeferFrames >= 8)
         {
-            ++g_gloveDeferFrames;
-            return;
+            g_gloveDeferFrames = 0;
+            GloveChanger::ForceUpdate();
+            g_agentGloveRefreshPending = false;
         }
-
-        g_gloveDeferFrames = 0;
-        GloveChanger::ForceUpdate();
-        g_agentGloveRefreshPending = false;
+        else
+            ++g_gloveDeferFrames;
     }
 
     GloveChanger::Run(localPawn);
@@ -1228,6 +1266,7 @@ void SkinChanger::Reset()
     g_updateFrames.store(FORCE_UPDATE_FRAMES, std::memory_order_release);
     g_lastWeaponHandles.clear();
     g_lastAppliedGunConfigHash.clear();
+    g_overriddenGuns.clear();
     g_lastAppliedKeychainState.clear();
     g_pendingKeychainOperations.clear();
     ResetKnifeDefaultRefresh();

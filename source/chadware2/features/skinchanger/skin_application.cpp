@@ -524,6 +524,20 @@ void SkinApplication::ApplyDefault(C_CSWeaponBase* weapon, C_EconItemView* item,
     SetMeshGroup(hudWeapon, 1ULL);
 }
 
+void SkinApplication::RestoreInventorySkin(C_CSWeaponBase* weapon, C_EconItemView* item)
+{
+    (void)weapon;
+    if (!item)
+        return;
+
+    // itemIDHigh == -1 forces the fallback paint. Clearing that link, without writing
+    // paint kit 0 or releasing the composite, lets the real inventory item show again.
+    item->m_iItemIDHigh() = 0;
+    item->m_bDisallowSOC() = false;
+    item->m_bRestoreCustomMaterialAfterPrecache() = false;
+    item->m_bInitialized() = false;
+}
+
 void SkinApplication::ClearHudWeaponIconFor(C_BaseEntity* weapon)
 {
     if (!weapon || !I::GameEntity || !I::GameEntity->Instance)

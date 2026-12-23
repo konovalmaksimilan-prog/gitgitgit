@@ -161,12 +161,19 @@ namespace
         return {};
     }
 
+    // InventorySync::NextItemId sets this bit so a local item cannot collide with a
+    // Game Coordinator id. Real Steam items must never be removed or unequipped here.
+    bool IsLocalFakeItemId(std::uint64_t id)
+    {
+        return (static_cast<std::uint32_t>(id) & 0x80000000u) != 0;
+    }
+
     void SafeRemove(int team, CreatedEntry& e)
     {
-        if (e.id != 0 && GameInv::HasItem(e.id))
+        if (e.id != 0 && IsLocalFakeItemId(e.id) && GameInv::HasItem(e.id))
             GameInv::RemoveItem(e.id);
 
-        if (!e.slot.empty() && !e.external && GameInv::InventoryReady())
+        if (!e.slot.empty() && !e.external && IsLocalFakeItemId(e.id) && GameInv::InventoryReady())
             GameInv::LoadoutEquip(TeamStr(team), 0, e.slot.c_str());
     }
 
@@ -426,9 +433,9 @@ namespace InventorySync
 
         const std::uint64_t h = HashSkin(cfg);
         const std::uint64_t key = MakeKey(team, kind, def);
-        const bool ours = (id != 0) && GameInv::HasItem(id);
+        const bool fake = IsLocalFakeItemId(id) && GameInv::HasItem(id);
 
-        if (ours)
+        if (fake)
             g_created[key] = CreatedEntry{ id, slot, h, false, 1 };
         else
             g_created[key] = CreatedEntry{ 0, slot, h, true, 1 };
