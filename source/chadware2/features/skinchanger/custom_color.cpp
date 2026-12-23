@@ -92,6 +92,7 @@ namespace
     {
         bool watch = false;
         bool apply = false;
+        bool injected = false;
         int paintKit = 0;
         std::uint32_t colors[4]{};
         bool wrote[4]{};
@@ -192,6 +193,8 @@ namespace
         ColorScope& operator=(const ColorScope&) = delete;
     };
 
+    // Exact aliases win. A slot digit still counts when the name is a colour
+    // ("g_vColor0", "g_vColorTint2"): gunsmith kits do not all use one spelling.
     int SlotOf(const char* name)
     {
         if (!name || !name[0])
@@ -207,6 +210,25 @@ namespace
                     return slot;
             }
         }
+
+        bool colorish = false;
+        int digit = -1;
+        for (const char* cursor = name; *cursor; ++cursor)
+        {
+            if (std::strncmp(cursor, "Color", 5) == 0 || std::strncmp(cursor, "Tint", 4) == 0)
+                colorish = true;
+
+            if (*cursor >= '0' && *cursor <= '3')
+            {
+                if (digit >= 0)
+                    digit = -2;
+                else if (digit != -2)
+                    digit = *cursor - '0';
+            }
+        }
+
+        if (colorish && digit >= 0)
+            return digit;
 
         return -1;
     }
@@ -379,12 +401,6 @@ namespace
                 return;
 
             auto* base = static_cast<unsigned char*>(variable);
-            int type = 0;
-            if (FieldInRange(layout.type))
-                std::memcpy(&type, base + layout.type, sizeof(type));
-            if (type != 0 && type != kFloat3 && type != kFloat4 && type != kColor4)
-                return;
-
             if (FieldInRange(layout.intX))
                 std::memcpy(base + layout.intX, &red, sizeof(red));
             if (FieldInRange(layout.intY))
@@ -403,10 +419,11 @@ namespace
                 std::memcpy(base + layout.floatW, &floatA, sizeof(floatA));
             if (FieldInRange(layout.color))
                 std::memcpy(base + layout.color, &color, sizeof(color));
-            if (type == 0 && FieldInRange(layout.type))
+            // Weapon paints read these slots as FLOAT3 (0-1), not as Color at 0x8C.
+            if (FieldInRange(layout.type))
             {
-                const int colorType = kColor4;
-                std::memcpy(base + layout.type, &colorType, sizeof(colorType));
+                const int floatType = kFloat3;
+                std::memcpy(base + layout.type, &floatType, sizeof(floatType));
             }
         }
         __except (EXCEPTION_EXECUTE_HANDLER)
@@ -636,6 +653,103 @@ namespace
         }
     }
 
+    char* DuplicateName(const char* text)
+    {
+        if (!text || !I::MemAlloc)
+            return nullptr;
+
+        const std::size_t size = std::strlen(text) + 1;
+        auto* copy = static_cast<char*>(I::MemAlloc(size));
+        if (!copy)
+            return nullptr;
+
+        std::memcpy(copy, text, size);
+        return copy;
+    }
+
+    // The finish often never appends a g_vColor of its own (gunsmith / custom paint).
+    // Add FLOAT3 slots ourselves, once per build. Floats at the schema offsets are what
+    // the weapon shader reads; the two sentinels and 512 match a parameter the game accepts.
+    void AppendUserColors(void* list)
+    {
+        if (!list || !g_originalAppend || g_frame.injected || !g_frame.apply)
+            return;
+
+        bool any = false;
+        for (int slot = 0; slot < 4; ++slot)
+        {
+            std::uint32_t chosen = 0;
+            if (ChosenColor(slot, chosen))
+                any = true;
+        }
+        if (!any)
+            return;
+
+        g_frame.injected = true;
+        const Layout layout = g_layout;
+        const int sentinel = static_cast<int>(0xC0000008u);
+        const int panorama = 512;
+
+        for (int slot = 0; slot < 4; ++slot)
+        {
+            std::uint32_t chosen = 0;
+            if (!ChosenColor(slot, chosen))
+                continue;
+
+            const int red = static_cast<int>(chosen & 0xFFu);
+            const int green = static_cast<int>((chosen >> 8) & 0xFFu);
+            const int blue = static_cast<int>((chosen >> 16) & 0xFFu);
+            const int alpha = 255;
+            const float floatR = static_cast<float>(red) / 255.0f;
+            const float floatG = static_cast<float>(green) / 255.0f;
+            const float floatB = static_cast<float>(blue) / 255.0f;
+            const float floatA = 1.0f;
+            const std::uint32_t packed = chosen | 0xFF000000u;
+            const int type = kFloat3;
+
+            for (const char* alias : kSlotNames[slot])
+            {
+                if (!alias)
+                    break;
+
+                char* name = DuplicateName(alias);
+                if (!name)
+                    continue;
+
+                alignas(16) unsigned char raw[kVariableSize]{};
+                std::memcpy(raw, &name, sizeof(name));
+                if (FieldInRange(layout.type))
+                    std::memcpy(raw + layout.type, &type, sizeof(type));
+                if (FieldInRange(layout.intX))
+                    std::memcpy(raw + layout.intX, &red, sizeof(red));
+                if (FieldInRange(layout.intY))
+                    std::memcpy(raw + layout.intY, &green, sizeof(green));
+                if (FieldInRange(layout.intZ))
+                    std::memcpy(raw + layout.intZ, &blue, sizeof(blue));
+                if (FieldInRange(layout.intW))
+                    std::memcpy(raw + layout.intW, &alpha, sizeof(alpha));
+                if (FieldInRange(layout.floatX))
+                    std::memcpy(raw + layout.floatX, &floatR, sizeof(floatR));
+                if (FieldInRange(layout.floatY))
+                    std::memcpy(raw + layout.floatY, &floatG, sizeof(floatG));
+                if (FieldInRange(layout.floatZ))
+                    std::memcpy(raw + layout.floatZ, &floatB, sizeof(floatB));
+                if (FieldInRange(layout.floatW))
+                    std::memcpy(raw + layout.floatW, &floatA, sizeof(floatA));
+                if (FieldInRange(layout.color))
+                    std::memcpy(raw + layout.color, &packed, sizeof(packed));
+                if (0x9C + 4 <= kVariableSize)
+                    std::memcpy(raw + 0x9C, &sentinel, sizeof(sentinel));
+                if (0x184 + 4 <= kVariableSize)
+                    std::memcpy(raw + 0x184, &sentinel, sizeof(sentinel));
+                if (0x280 + 4 <= kVariableSize)
+                    std::memcpy(raw + 0x280, &panorama, sizeof(panorama));
+
+                g_originalAppend(list, raw);
+            }
+        }
+    }
+
     void __fastcall HookAppend(void* list, void* variable)
     {
         const bool watching = g_frame.watch;
@@ -665,7 +779,10 @@ namespace
             g_originalAppend(list, variable);
 
         if (watching)
+        {
             LearnVector(list, variable);
+            AppendUserColors(list);
+        }
     }
 
     const Config::item_skin_t* SkinFromItem(C_EconItemView* item)

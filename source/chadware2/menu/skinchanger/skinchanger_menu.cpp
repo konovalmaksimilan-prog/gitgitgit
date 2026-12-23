@@ -1982,6 +1982,17 @@ namespace
         return true;
     }
 
+    std::uint32_t SlotDisplayColor(const Config::item_skin_t& skin, int slot, bool seen, std::uint32_t observed)
+    {
+        if (slot < 0 || slot > 3)
+            return 0xFFFFFFFFu;
+        if (skin.colors[slot] != 0 && !IsPlaceholderPalette(skin))
+            return skin.colors[slot];
+        if (seen && observed != 0)
+            return observed;
+        return 0xFFFFFFFFu;
+    }
+
     // The finish's own colours, captured when its material was built. The old
     // hardcoded quartet is thrown away the moment a real slot has been seen.
     void AdoptObservedColors(Config::item_skin_t& skin)
@@ -2081,15 +2092,8 @@ namespace
             anySeen = anySeen || seen[i];
         }
 
-        for (int i = 0; i < 4; ++i)
-        {
-            const bool show = anySeen ? seen[i] : (skin.colors[i] != 0 && !IsPlaceholderPalette(skin));
-            if (!show)
-                continue;
-            if (firstShown < 0)
-                firstShown = i;
-            ++shown;
-        }
+        shown = 4;
+        firstShown = 0;
 
         const float height = std::max(UiScale(260.0f), ImGui::GetContentRegionAvail().y - UiScale(4.0f));
         if (MenuUI::BeginSizedCard("##CustomColors", Tr("Свои цвета", "Custom colors"), ImVec2(0.0f, height), ImGuiWindowFlags_NoNavFocus))
@@ -2122,15 +2126,11 @@ namespace
 
                 for (int i = 0; i < 4; ++i)
                 {
-                    const bool show = anySeen ? seen[i] : (skin.colors[i] != 0 && !IsPlaceholderPalette(skin));
-                    if (!show)
-                        continue;
-
                     ImGui::PushID(i + 1);
                     int red = 0;
                     int green = 0;
                     int blue = 0;
-                    const std::uint32_t displayed = skin.colors[i] != 0 ? skin.colors[i] : observed[i];
+                    const std::uint32_t displayed = SlotDisplayColor(skin, i, seen[i], observed[i]);
                     UnpackRgb(displayed, red, green, blue);
                     const ImVec4 preview(red / 255.0f, green / 255.0f, blue / 255.0f, 1.0f);
 
@@ -2144,7 +2144,7 @@ namespace
                     {
                         g_customColorPage.slot = i;
                         g_customColorPage.hexFollowsSlot = true;
-                        if (skin.colors[i] == 0)
+                        if (skin.colors[i] == 0 || IsPlaceholderPalette(skin))
                             skin.colors[i] = displayed;
                     }
 
@@ -2155,14 +2155,15 @@ namespace
                 }
 
                 const int edit = g_customColorPage.slot;
+                const std::uint32_t editColor = SlotDisplayColor(skin, edit, seen[edit], observed[edit]);
                 char shownHex[8]{};
-                FormatHex(skin.colors[edit] != 0 ? skin.colors[edit] : observed[edit], shownHex);
+                FormatHex(editColor, shownHex);
                 ImGui::Text("%s %d  #%s", Tr("Цвет", "Color"), edit + 1, shownHex);
 
                 int red = 0;
                 int green = 0;
                 int blue = 0;
-                UnpackRgb(skin.colors[edit] != 0 ? skin.colors[edit] : observed[edit], red, green, blue);
+                UnpackRgb(editColor, red, green, blue);
                 float wheel[3] = { red / 255.0f, green / 255.0f, blue / 255.0f };
 
                 ImGui::SetNextItemWidth(UiScale(280.0f));
@@ -2182,7 +2183,7 @@ namespace
 
                 const char* channelNames[3] = { "R", "G", "B" };
                 int channels[3] = { red, green, blue };
-                UnpackRgb(skin.colors[edit] != 0 ? skin.colors[edit] : observed[edit], channels[0], channels[1], channels[2]);
+                UnpackRgb(editColor, channels[0], channels[1], channels[2]);
                 for (int channel = 0; channel < 3; ++channel)
                 {
                     ImGui::PushID(channel);
@@ -2241,8 +2242,8 @@ namespace
 
             ImGui::Spacing();
             RenderMutedWrappedText(Tr(
-                "Меняется цвет, который уже лежит в материале скина. Если слота нет, скин его не использует, и краска текстуры сама не перекрасится.",
-                "Only a colour the finish already has is changed. A slot the material does not use stays absent, and a baked texture is not repainted."));
+                "Четыре слота — это цвета, которые шейдер скина смешивает. Крути их здесь. Если рисунок запечён в текстуру, как красный корпус «Кода красного», сама картинка не перекрасится.",
+                "These four slots are the colours the finish shader mixes. Set them here. A picture baked into the texture, like the red body of Code Red, is not repainted."));
         }
 
         MenuUI::EndSizedCard();
