@@ -1,0 +1,134 @@
+#include "state.hpp"
+
+#include "../core/log.hpp"
+#include "../core/memory.hpp"
+#include "../sdk/cvars.hpp"
+#include "../sdk/offsets.hpp"
+
+#include <Windows.h>
+
+#include <cmath>
+
+namespace feat {
+
+bool read_pawn_state(uintptr_t pawn, PawnState& s) {
+    s = PawnState{};
+    if (!pawn)
+        return false;
+
+    s.pawn = pawn;
+    s.health = mem::read_or<int>(pawn + off::C_BaseEntity_m_iHealth);
+    const uint8_t life = mem::read_or<uint8_t>(pawn + off::C_BaseEntity_m_lifeState, 1);
+    if (s.health <= 0 || life != 0)
+        return false;
+
+    s.ms = mem::read_or<uintptr_t>(pawn + off::C_BasePlayerPawn_m_pMovementServices);
+    const uintptr_t node = mem::read_or<uintptr_t>(pawn + off::C_BaseEntity_m_pGameSceneNode);
+    if (!s.ms || !node)
+        return false;
+
+    s.flags = mem::read_or<uint32_t>(pawn + off::C_BaseEntity_m_fFlags);
+    s.on_ground = (s.flags & kFlOnGround) != 0;
+    s.move_type = mem::read_or<uint8_t>(pawn + off::C_BaseEntity_m_nActualMoveType);
+    s.water_level = mem::read_or<float>(pawn + off::C_BaseEntity_m_flWaterLevel);
+
+    s.vel = mem::read_or<sdk::Vec3>(pawn + off::C_BaseEntity_m_vecAbsVelocity);
+    s.origin = mem::read_or<sdk::Vec3>(node + off::CGameSceneNode_m_vecAbsOrigin);
+    const uintptr_t col = pawn + off::C_BaseModelEntity_m_Collision;
+    s.mins = mem::read_or<sdk::Vec3>(col + off::CCollisionProperty_m_vecMins);
+    s.maxs = mem::read_or<sdk::Vec3>(col + off::CCollisionProperty_m_vecMaxs);
+    if (!s.vel.finite() || !s.origin.finite() || !s.mins.finite() || !s.maxs.finite())
+        return false;
+    {
+        const uintptr_t v = pawn + off::C_BaseEntity_m_vecVelocity;
+        const sdk::Vec3 tv{mem::read_or<float>(v + off::CNetworkVelocityVector_m_vecX), mem::read_or<float>(v + off::CNetworkVelocityVector_m_vecY),
+                           mem::read_or<float>(v + off::CNetworkVelocityVector_m_vecZ)};
+        const uintptr_t o = node + off::CGameSceneNode_m_vecOrigin;
+        sdk::Vec3 to{mem::read_or<float>(o + off::CNetworkOriginCellCoordQuantizedVector_m_vecX),
+                     mem::read_or<float>(o + off::CNetworkOriginCellCoordQuantizedVector_m_vecY),
+                     mem::read_or<float>(o + off::CNetworkOriginCellCoordQuantizedVector_m_vecZ)};
+        // The networked origin is kept inside a 1024-unit cell; the drawn origin is never more than a few units from it.
+        const auto uncell = [](float tick, float drawn) { return tick + 1024.f * std::round((drawn - tick) / 1024.f); };
+        to = {uncell(to.x, s.origin.x), uncell(to.y, s.origin.y), uncell(to.z, s.origin.z)};
+        const bool sane = tv.finite() && to.finite() && (tv - s.vel).length() < 120.f && (to - s.origin).length() < 24.f;
+        if (sane) {
+            s.tick_vel = tv;
+            s.tick_origin = to;
+            s.has_tick = true;
+        }
+    }
+
+    s.gravity_scale = mem::read_or<float>(pawn + off::C_BaseEntity_m_flGravityScale, 1.f);
+    if (!(s.gravity_scale > 0.f && s.gravity_scale < 10.f))
+        s.gravity_scale = 1.f;
+    {
+        const uintptr_t mj = s.ms + off::CCSPlayer_MovementServices_m_ModernJump;
+        s.landed_tick = mem::read_or<int>(mj + off::CCSPlayerModernJump_m_nLastLandedTick, -1);
+        s.landed_frac = mem::read_or<float>(mj + off::CCSPlayerModernJump_m_flLastLandedFrac);
+        s.jump_press_tick = mem::read_or<int>(mj + off::CCSPlayerModernJump_m_nLastActualJumpPressTick, -1);
+        s.jump_press_frac = mem::read_or<float>(mj + off::CCSPlayerModernJump_m_flLastActualJumpPressFrac);
+    }
+
+    s.valid = true;
+    return true;
+}
+
+bool movement_supported(const PawnState& s) {
+    switch (s.move_type) {
+    case 0:
+    case kMoveNoclip:
+    case 8: // observer
+    case kMoveLadder:
+        return false;
+    default:
+        return !(s.water_level > 0.3f);
+    }
+}
+
+const Env& env() {
+    static Env e;
+    static ULONGLONG next_refresh = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (now >= next_refresh) {
+        next_refresh = now + 1000;
+        // Stock neighborhood, same bounds cvars::init already uses for gravity. A garbage finite
+        // read (wrong ConVar slot) must not be treated as sv_jump_spam_penalty_time: the planner
+        // then owns the jump and forces the command bit off, so space does nothing while bhop is on.
+        const float g = cvars::get_float("sv_gravity", 800.f);
+        const float n = cvars::get_float("sv_standable_normal", 0.7f);
+        const float p = cvars::get_float("sv_jump_spam_penalty_time", 0.0078125f);
+        if (g > 100.f && g < 5000.f) {
+            e.gravity = g;
+        } else {
+            static bool once = false;
+            if (!once) {
+                once = true;
+                LOGW("sv_gravity %.3f rejected, using 800", g);
+            }
+            e.gravity = 800.f;
+        }
+        if (n > 0.f && n <= 1.f) {
+            e.standable_normal = n;
+        } else {
+            static bool once = false;
+            if (!once) {
+                once = true;
+                LOGW("sv_standable_normal %.3f rejected, using 0.7", n);
+            }
+            e.standable_normal = 0.7f;
+        }
+        if (p >= 0.f && p <= 1.f) {
+            e.jump_spam_penalty = p;
+        } else {
+            static bool once = false;
+            if (!once) {
+                once = true;
+                LOGW("sv_jump_spam_penalty_time %.3f rejected, using 0.015625", p);
+            }
+            e.jump_spam_penalty = 0.0078125f;
+        }
+    }
+    return e;
+}
+
+} // namespace feat
