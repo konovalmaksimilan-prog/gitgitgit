@@ -18,6 +18,7 @@
 #include <type_traits>
 #include "../../features/skinchanger/agent_voice_changer.h"
 #include "../../config/config.h"
+#include "../../features/skinchanger/custom_color.h"
 #include "../../features/skinchanger/glove_changer.h"
 #include "../../features/skinchanger/item_schema.h"
 #include "../../features/skinchanger/music_kit_changer.h"
@@ -1971,13 +1972,46 @@ namespace
         return true;
     }
 
-    void EnsureDefaultColors(Config::item_skin_t& skin)
+    bool IsPlaceholderPalette(const Config::item_skin_t& skin)
     {
-        if ((skin.colors[0] | skin.colors[1] | skin.colors[2] | skin.colors[3]) != 0)
+        for (int i = 0; i < 4; ++i)
+        {
+            if (skin.colors[i] != kDefaultSlotColors[i])
+                return false;
+        }
+        return true;
+    }
+
+    // The finish's own colours, captured when its material was built. The old
+    // hardcoded quartet is thrown away the moment a real slot has been seen.
+    void AdoptObservedColors(Config::item_skin_t& skin)
+    {
+        if (skin.paintKit <= 0)
+            return;
+
+        std::uint32_t observed[4]{};
+        bool seen[4]{};
+        bool any = false;
+        for (int i = 0; i < 4; ++i)
+        {
+            seen[i] = CustomColor::ObservedColor(skin.paintKit, i, observed[i]);
+            any = any || seen[i];
+        }
+        if (!any)
+            return;
+
+        const bool empty = (skin.colors[0] | skin.colors[1] | skin.colors[2] | skin.colors[3]) == 0;
+        const bool placeholder = IsPlaceholderPalette(skin);
+        if (!empty && !placeholder)
             return;
 
         for (int i = 0; i < 4; ++i)
-            skin.colors[i] = kDefaultSlotColors[i];
+            skin.colors[i] = seen[i] ? observed[i] : 0;
+    }
+
+    void EnsureDefaultColors(Config::item_skin_t& skin)
+    {
+        AdoptObservedColors(skin);
     }
 
     void SyncCustomColorPage(std::uint16_t definition)
@@ -2011,16 +2045,11 @@ namespace
 
         if (ImGui::Button(Tr("Свои цвета", "Custom colors")))
         {
-            const bool wasOn = skin.customColors;
-            const bool empty = (skin.colors[0] | skin.colors[1] | skin.colors[2] | skin.colors[3]) == 0;
-            EnsureDefaultColors(skin);
-            skin.customColors = true;
-            skin.enabled = true;
+            AdoptObservedColors(skin);
             g_customColorPage.open = true;
-            g_customColorPage.slot = 2;
+            g_customColorPage.slot = 0;
             g_customColorPage.hexFollowsSlot = true;
-            if (!wasOn || empty)
-                TouchCustomColor(gloves);
+            TouchCustomColor(gloves);
         }
         else if (skin.customColors)
         {
@@ -2039,16 +2068,39 @@ namespace
         const int slot = std::clamp(g_customColorPage.slot, 0, 3);
         g_customColorPage.slot = slot;
 
+        AdoptObservedColors(skin);
+
+        bool seen[4]{};
+        std::uint32_t observed[4]{};
+        bool anySeen = false;
+        int shown = 0;
+        int firstShown = -1;
+        for (int i = 0; i < 4; ++i)
+        {
+            seen[i] = CustomColor::ObservedColor(skin.paintKit, i, observed[i]);
+            anySeen = anySeen || seen[i];
+        }
+
+        for (int i = 0; i < 4; ++i)
+        {
+            const bool show = anySeen ? seen[i] : (skin.colors[i] != 0 && !IsPlaceholderPalette(skin));
+            if (!show)
+                continue;
+            if (firstShown < 0)
+                firstShown = i;
+            ++shown;
+        }
+
         const float height = std::max(UiScale(260.0f), ImGui::GetContentRegionAvail().y - UiScale(4.0f));
         if (MenuUI::BeginSizedCard("##CustomColors", Tr("Свои цвета", "Custom colors"), ImVec2(0.0f, height), ImGuiWindowFlags_NoNavFocus))
         {
-            bool apply = skin.customColors;
+            bool apply = skin.customColors && !IsPlaceholderPalette(skin);
             if (MenuUI::ToggleRow("ApplyCustomColors", Tr("Красить этот скин", "Tint this skin"), &apply))
             {
                 skin.customColors = apply;
                 if (apply)
                 {
-                    EnsureDefaultColors(skin);
+                    AdoptObservedColors(skin);
                     skin.enabled = true;
                 }
                 TouchCustomColor(gloves);
@@ -2056,114 +2108,141 @@ namespace
 
             ImGui::Spacing();
 
-            for (int i = 0; i < 4; ++i)
+            if (shown == 0)
             {
-                ImGui::PushID(i + 1);
+                RenderMutedWrappedText(Tr(
+                    "В материале этого скина цветовые слоты ещё не попались. Возьми оружие в руки и открой страницу снова: подтянутся только те цвета, которые скин сам использует.",
+                    "This finish has not reported colour slots yet. Hold the weapon and open this page again. Only colours the material actually uses will show up."));
+            }
+            else
+            {
+                const bool slotShown = anySeen ? seen[slot] : (skin.colors[slot] != 0 && !IsPlaceholderPalette(skin));
+                if (!slotShown && firstShown >= 0)
+                    g_customColorPage.slot = firstShown;
+
+                for (int i = 0; i < 4; ++i)
+                {
+                    const bool show = anySeen ? seen[i] : (skin.colors[i] != 0 && !IsPlaceholderPalette(skin));
+                    if (!show)
+                        continue;
+
+                    ImGui::PushID(i + 1);
+                    int red = 0;
+                    int green = 0;
+                    int blue = 0;
+                    const std::uint32_t displayed = skin.colors[i] != 0 ? skin.colors[i] : observed[i];
+                    UnpackRgb(displayed, red, green, blue);
+                    const ImVec4 preview(red / 255.0f, green / 255.0f, blue / 255.0f, 1.0f);
+
+                    if (i != firstShown)
+                        ImGui::SameLine();
+
+                    if (i == g_customColorPage.slot)
+                        ImGui::PushStyleColor(ImGuiCol_Border, ImGui::GetStyleColorVec4(ImGuiCol_Text));
+
+                    if (ImGui::ColorButton("##Slot", preview, ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_NoTooltip, ImVec2(UiScale(36.0f), UiScale(36.0f))))
+                    {
+                        g_customColorPage.slot = i;
+                        g_customColorPage.hexFollowsSlot = true;
+                        if (skin.colors[i] == 0)
+                            skin.colors[i] = displayed;
+                    }
+
+                    if (i == g_customColorPage.slot)
+                        ImGui::PopStyleColor();
+
+                    ImGui::PopID();
+                }
+
+                const int edit = g_customColorPage.slot;
+                char shownHex[8]{};
+                FormatHex(skin.colors[edit] != 0 ? skin.colors[edit] : observed[edit], shownHex);
+                ImGui::Text("%s %d  #%s", Tr("Цвет", "Color"), edit + 1, shownHex);
+
                 int red = 0;
                 int green = 0;
                 int blue = 0;
-                UnpackRgb(skin.colors[i], red, green, blue);
-                const ImVec4 preview(red / 255.0f, green / 255.0f, blue / 255.0f, 1.0f);
+                UnpackRgb(skin.colors[edit] != 0 ? skin.colors[edit] : observed[edit], red, green, blue);
+                float wheel[3] = { red / 255.0f, green / 255.0f, blue / 255.0f };
 
-                if (i > 0)
+                ImGui::SetNextItemWidth(UiScale(280.0f));
+                if (ImGui::ColorPicker3("##Wheel", wheel,
+                    ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_PickerHueWheel | ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoSidePreview | ImGuiColorEditFlags_NoLabel))
+                {
+                    skin.colors[edit] = PackRgb(
+                        static_cast<int>(wheel[0] * 255.0f + 0.5f),
+                        static_cast<int>(wheel[1] * 255.0f + 0.5f),
+                        static_cast<int>(wheel[2] * 255.0f + 0.5f));
+                    skin.customColors = true;
+                    skin.enabled = true;
+                    g_customColorPage.hexFollowsSlot = true;
+                }
+                if (ImGui::IsItemDeactivatedAfterEdit())
+                    TouchCustomColor(gloves);
+
+                const char* channelNames[3] = { "R", "G", "B" };
+                int channels[3] = { red, green, blue };
+                UnpackRgb(skin.colors[edit] != 0 ? skin.colors[edit] : observed[edit], channels[0], channels[1], channels[2]);
+                for (int channel = 0; channel < 3; ++channel)
+                {
+                    ImGui::PushID(channel);
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextUnformatted(channelNames[channel]);
                     ImGui::SameLine();
+                    ImGui::SetNextItemWidth(UiScale(220.0f));
+                    const bool moved = ImGui::SliderInt("##Channel", &channels[channel], 0, 255);
+                    const bool commit = ImGui::IsItemDeactivatedAfterEdit();
+                    ImGui::PopID();
 
-                if (i == slot)
-                    ImGui::PushStyleColor(ImGuiCol_Border, ImGui::GetStyleColorVec4(ImGuiCol_Text));
-
-                if (ImGui::ColorButton("##Slot", preview, ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_NoTooltip, ImVec2(UiScale(36.0f), UiScale(36.0f))))
-                {
-                    g_customColorPage.slot = i;
-                    g_customColorPage.hexFollowsSlot = true;
+                    if (moved)
+                    {
+                        skin.colors[edit] = PackRgb(channels[0], channels[1], channels[2]);
+                        skin.customColors = true;
+                        skin.enabled = true;
+                        g_customColorPage.hexFollowsSlot = true;
+                    }
+                    if (commit)
+                        TouchCustomColor(gloves);
                 }
 
-                if (i == slot)
-                    ImGui::PopStyleColor();
+                if (g_customColorPage.hexFollowsSlot)
+                    FormatHex(skin.colors[edit], g_customColorPage.hex);
 
-                ImGui::PopID();
-            }
-
-            char shownHex[8]{};
-            FormatHex(skin.colors[slot], shownHex);
-            ImGui::Text("%s %d  #%s", Tr("Цвет", "Color"), slot + 1, shownHex);
-
-            int red = 0;
-            int green = 0;
-            int blue = 0;
-            UnpackRgb(skin.colors[slot], red, green, blue);
-            float wheel[3] = { red / 255.0f, green / 255.0f, blue / 255.0f };
-
-            ImGui::SetNextItemWidth(UiScale(280.0f));
-            if (ImGui::ColorPicker3("##Wheel", wheel,
-                ImGuiColorEditFlags_NoAlpha | ImGuiColorEditFlags_PickerHueWheel | ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoSidePreview | ImGuiColorEditFlags_NoLabel))
-            {
-                skin.colors[slot] = PackRgb(
-                    static_cast<int>(wheel[0] * 255.0f + 0.5f),
-                    static_cast<int>(wheel[1] * 255.0f + 0.5f),
-                    static_cast<int>(wheel[2] * 255.0f + 0.5f));
-                g_customColorPage.hexFollowsSlot = true;
-            }
-            if (ImGui::IsItemDeactivatedAfterEdit())
-                TouchCustomColor(gloves);
-
-            const char* channelNames[3] = { "R", "G", "B" };
-            int channels[3] = { red, green, blue };
-            UnpackRgb(skin.colors[slot], channels[0], channels[1], channels[2]);
-            for (int channel = 0; channel < 3; ++channel)
-            {
-                ImGui::PushID(channel);
                 ImGui::AlignTextToFramePadding();
-                ImGui::TextUnformatted(channelNames[channel]);
+                ImGui::TextUnformatted("HEX");
                 ImGui::SameLine();
-                ImGui::SetNextItemWidth(UiScale(220.0f));
-                const bool moved = ImGui::SliderInt("##Channel", &channels[channel], 0, 255);
-                const bool commit = ImGui::IsItemDeactivatedAfterEdit();
-                ImGui::PopID();
+                ImGui::SetNextItemWidth(UiScale(120.0f));
+                if (ImGui::InputText("##Hex", g_customColorPage.hex, sizeof(g_customColorPage.hex),
+                    ImGuiInputTextFlags_CharsHexadecimal | ImGuiInputTextFlags_CharsUppercase))
+                    g_customColorPage.hexFollowsSlot = false;
 
-                if (moved)
+                if (ImGui::IsItemDeactivatedAfterEdit())
                 {
-                    skin.colors[slot] = PackRgb(channels[0], channels[1], channels[2]);
+                    std::uint32_t parsed = 0;
+                    if (ParseHex(g_customColorPage.hex, parsed))
+                    {
+                        skin.colors[edit] = parsed;
+                        skin.customColors = true;
+                        skin.enabled = true;
+                        TouchCustomColor(gloves);
+                    }
                     g_customColorPage.hexFollowsSlot = true;
                 }
-                if (commit)
-                    TouchCustomColor(gloves);
-            }
 
-            if (g_customColorPage.hexFollowsSlot)
-                FormatHex(skin.colors[slot], g_customColorPage.hex);
-
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted("HEX");
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(UiScale(120.0f));
-            if (ImGui::InputText("##Hex", g_customColorPage.hex, sizeof(g_customColorPage.hex),
-                ImGuiInputTextFlags_CharsHexadecimal | ImGuiInputTextFlags_CharsUppercase))
-                g_customColorPage.hexFollowsSlot = false;
-
-            if (ImGui::IsItemDeactivatedAfterEdit())
-            {
-                std::uint32_t parsed = 0;
-                if (ParseHex(g_customColorPage.hex, parsed))
+                if (seen[edit] && ImGui::Button(Tr("Сбросить", "Reset")))
                 {
-                    skin.colors[slot] = parsed;
+                    skin.colors[edit] = observed[edit];
+                    skin.customColors = true;
+                    skin.enabled = true;
+                    g_customColorPage.hexFollowsSlot = true;
                     TouchCustomColor(gloves);
                 }
-                g_customColorPage.hexFollowsSlot = true;
-            }
-
-            if (ImGui::Button(Tr("Сбросить", "Reset")))
-            {
-                skin.colors[slot] = kDefaultSlotColors[slot];
-                skin.customColors = true;
-                skin.enabled = true;
-                g_customColorPage.hexFollowsSlot = true;
-                TouchCustomColor(gloves);
             }
 
             ImGui::Spacing();
             RenderMutedWrappedText(Tr(
-                "Четыре слота пишутся в материал этого скина. Оружие и нож — пока собирается BuildModernSkin, перчатки — в их сборщике. Наклейки, граффити и брелок этим путём не красятся.",
-                "Four slots are written into this skin's material. Guns and knives while BuildModernSkin runs, gloves in their builder. Stickers, graffiti and charms are not tinted on this path."));
+                "Меняется цвет, который уже лежит в материале скина. Если слота нет, скин его не использует, и краска текстуры сама не перекрасится.",
+                "Only a colour the finish already has is changed. A slot the material does not use stays absent, and a baked texture is not repainted."));
         }
 
         MenuUI::EndSizedCard();
