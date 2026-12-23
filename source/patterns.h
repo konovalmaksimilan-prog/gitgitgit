@@ -40,11 +40,12 @@ namespace Patterns
     inline constexpr const char* FindHudElement = "40 53 48 83 EC ? 48 8B 05 ? ? ? ? 48 8B D9 48 85 C0 74 ? 48 89 5C 24";
     inline constexpr const char* ClearHudWeapon = "E8 ? ? ? ? 8B F8 C6 84 24";
     inline constexpr const char* BuildModernSkin = "48 85 C9 0F 84 ? ? ? ? 48 8B C4 48 89 50 10";
-    // Custom skin colours (features/unboxer/custom_color): the other two skin material builders (the in-match guns'
-    // "weapons/paints/legacy/" one @+0x8004B0, the gloves' "gloves/paints/" one @+0xC66210, its pawn at +disp32 @+24) and
+    // Custom skin colours (features/skinchanger/custom_color): the other two skin material builders (the in-match guns'
+    // "weapons/paints/legacy/" one, the gloves' "gloves/paints/" one, its pawn at +disp32 @+24) and
     // BuildModernSkin's wear variable (movaps xmm2,xmm0 / lea rdx,"g_flWearAmount" / lea rcx,[rbp+X] / call float ctor /
     // mov rdx,rax / lea rcx,[rsp+X] / call append / lea rcx,[rbp+X] / call dtor): ctor +18, append +31, dtor +43 (rel32).
-    // All unique / first match on build 14192.
+    // Addresses are not baked in. The loader matches every Patterns::All entry, including these three, against the
+    // game DLLs on disk before inject. The DLL then scans the loaded module (patterns.txt can replace a line by name).
     inline constexpr const char* CompositeLegacyWeapon = "48 85 C9 0F 84 ? ? ? ? 55 56 57 41 56 41 57 48 8D AC 24 ? ? ? ? 48 81 EC ? ? ? ? 48 8B 05 ? ? ? ? 45 0F B6 F9 45 0F B6 F0";
     inline constexpr const char* CompositeGloves = "40 55 41 56 41 57 48 8D AC 24 ? ? ? ? 48 81 EC ? ? ? ? 4C 8B B1 ? ? ? ? 4C 8B F9 4D 85 F6";
     inline constexpr const char* CompositeLooseVariable = "0F 28 D0 48 8D 15 ? ? ? ? 48 8D 8D ? ? ? ? E8 ? ? ? ? 48 8B D0 48 8D 4C 24 ? E8 ? ? ? ? 48 8D 8D ? ? ? ? E8";

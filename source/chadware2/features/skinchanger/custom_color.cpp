@@ -13,8 +13,8 @@
 #include "../../interfaces/interfaces.h"
 #include "../../utils/memory/patternscan/patternscan.h"
 #include "../../../../external/kiero/minhook/include/MinHook.h"
-#include "../../../../cs2/entity/C_EconEntity/C_EconEntity.h"
-#include "../../../../cs2/entity/C_CSPlayerPawn/C_CSPlayerPawn.h"
+#include "../../../cs2/entity/C_EconEntity/C_EconEntity.h"
+#include "../../../cs2/entity/C_CSPlayerPawn/C_CSPlayerPawn.h"
 
 namespace
 {
@@ -47,7 +47,9 @@ namespace
     void* g_buildTarget = nullptr;
     void* g_appendTarget = nullptr;
     void* g_gloveTarget = nullptr;
-    void* g_gloveStub = nullptr;
+    void* g_legacyTarget = nullptr;
+    void* g_stubPage = nullptr;
+    void* g_leaveStub = nullptr;
     std::int32_t g_glovePawnDisplacement = 0;
 
     struct Frame
@@ -60,6 +62,11 @@ namespace
     thread_local Frame g_frame{};
     thread_local Frame g_saved[kMaxDepth]{};
     thread_local int g_depth = 0;
+    thread_local void* g_wrapReturn[kMaxDepth]{};
+    thread_local int g_wrapDepth = 0;
+
+    constexpr int kWrapItem = 0;
+    constexpr int kWrapGlove = 1;
 
     const char* const kSlotNames[4][5] = {
         { "g_vColor0", "g_vColorA", "g_vColorTint", "g_vColorBase", "g_vColor" },
@@ -262,16 +269,31 @@ namespace
         }
     }
 
-    // Called from the glove stub with the builder object in rcx. Kept separate from
-    // the shellcode so the unknown extra arguments of CompositeGloves stay intact.
-    void __fastcall EnterGlove(void* self)
+    // CompositeGloves and CompositeLegacyWeapon do not have a known argument count in
+    // patterns.h. The stub only reads rcx (the builder / the item), swaps the return
+    // address for a leave thunk, and jumps to the trampoline. Register and stack
+    // arguments stay where the game put them.
+    void __fastcall EnterWrap(void* self, void** returnSlot, int kind)
     {
-        PushFrame(SkinFromGloveBuilder(self));
+        if (!returnSlot || !g_leaveStub || g_wrapDepth >= kMaxDepth || g_depth >= kMaxDepth)
+            return;
+
+        g_wrapReturn[g_wrapDepth++] = *returnSlot;
+        *returnSlot = g_leaveStub;
+
+        const Config::item_skin_t* skin = kind == kWrapGlove
+            ? SkinFromGloveBuilder(self)
+            : SkinFromItem(static_cast<C_EconItemView*>(self));
+        PushFrame(skin);
     }
 
-    void __fastcall LeaveGlove()
+    void* __fastcall LeaveWrap()
     {
         PopFrame();
+        if (g_wrapDepth <= 0)
+            return nullptr;
+
+        return g_wrapReturn[--g_wrapDepth];
     }
 
     void Emit(std::vector<std::uint8_t>& code, std::initializer_list<std::uint8_t> bytes)
@@ -298,69 +320,99 @@ namespace
         Emit(code, { 0xFF, 0xD0 });
     }
 
-    // CompositeGloves' arity is not in patterns.h (only "pawn at +disp32 @+24").
-    // A C detour would drop undeclared register/xmm arguments, so the detour is a
-    // stub: save volatile regs, enter the colour frame, call the trampoline with
-    // the original rcx/rdx/r8/r9/xmm0-5, then leave the frame. Stack arguments
-    // past the four registers are not forwarded.
-    bool HookGloves(std::uint8_t* target)
+    // Leave thunk. Entered by the original function's ret, so rsp % 16 == 0 and rax/xmm0
+    // are the return values. One push plus sub 0x38 puts rsp back on a call boundary.
+    std::vector<std::uint8_t> BuildLeaveStub()
     {
-        if (!target)
-            return false;
-
-        auto* stub = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 512, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
-        if (!stub)
-            return false;
-
         std::vector<std::uint8_t> code;
-        code.reserve(320);
+        code.reserve(64);
+        Emit(code, { 0x50 });
+        Emit(code, { 0x48, 0x83, 0xEC, 0x38 });
+        Emit(code, { 0x0F, 0x11, 0x44, 0x24, 0x20 });
+        EmitAbsCall(code, reinterpret_cast<const void*>(&LeaveWrap));
+        Emit(code, { 0x49, 0x89, 0xC3 });
+        Emit(code, { 0x0F, 0x10, 0x44, 0x24, 0x20 });
+        Emit(code, { 0x48, 0x83, 0xC4, 0x38 });
+        Emit(code, { 0x58 });
+        Emit(code, { 0x41, 0xFF, 0xE3 });
+        return code;
+    }
+
+    // Entry stub. kind is an immediate. The imm64 of `mov r11, trampoline` is patched
+    // after MinHook builds the trampoline, and the stub then jumps to it.
+    std::vector<std::uint8_t> BuildEntryStub(int kind, std::size_t& trampolineAt)
+    {
+        std::vector<std::uint8_t> code;
+        code.reserve(160);
 
         Emit(code, { 0x50, 0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53 });
         Emit(code, { 0x48, 0x81, 0xEC });
         EmitU32(code, 0x60);
-        Emit(code, { 0x0F, 0x29, 0x04, 0x24 });
-        Emit(code, { 0x0F, 0x29, 0x4C, 0x24, 0x10 });
-        Emit(code, { 0x0F, 0x29, 0x54, 0x24, 0x20 });
-        Emit(code, { 0x0F, 0x29, 0x5C, 0x24, 0x30 });
-        Emit(code, { 0x0F, 0x29, 0x64, 0x24, 0x40 });
-        Emit(code, { 0x0F, 0x29, 0x6C, 0x24, 0x50 });
+        Emit(code, { 0x0F, 0x11, 0x04, 0x24 });
+        Emit(code, { 0x0F, 0x11, 0x4C, 0x24, 0x10 });
+        Emit(code, { 0x0F, 0x11, 0x54, 0x24, 0x20 });
+        Emit(code, { 0x0F, 0x11, 0x5C, 0x24, 0x30 });
+        Emit(code, { 0x0F, 0x11, 0x64, 0x24, 0x40 });
+        Emit(code, { 0x0F, 0x11, 0x6C, 0x24, 0x50 });
         Emit(code, { 0x48, 0x83, 0xEC, 0x20 });
         Emit(code, { 0x48, 0x8B, 0x8C, 0x24 });
         EmitU32(code, 0xA8);
-        EmitAbsCall(code, reinterpret_cast<const void*>(&EnterGlove));
+        Emit(code, { 0x48, 0x8D, 0x94, 0x24 });
+        EmitU32(code, 0xB8);
+        Emit(code, { 0x41, 0xB8 });
+        EmitU32(code, static_cast<std::uint32_t>(kind));
+        EmitAbsCall(code, reinterpret_cast<const void*>(&EnterWrap));
         Emit(code, { 0x48, 0x83, 0xC4, 0x20 });
-        Emit(code, { 0x0F, 0x28, 0x04, 0x24 });
-        Emit(code, { 0x0F, 0x28, 0x4C, 0x24, 0x10 });
-        Emit(code, { 0x0F, 0x28, 0x54, 0x24, 0x20 });
-        Emit(code, { 0x0F, 0x28, 0x5C, 0x24, 0x30 });
-        Emit(code, { 0x0F, 0x28, 0x64, 0x24, 0x40 });
-        Emit(code, { 0x0F, 0x28, 0x6C, 0x24, 0x50 });
+        Emit(code, { 0x0F, 0x10, 0x04, 0x24 });
+        Emit(code, { 0x0F, 0x10, 0x4C, 0x24, 0x10 });
+        Emit(code, { 0x0F, 0x10, 0x54, 0x24, 0x20 });
+        Emit(code, { 0x0F, 0x10, 0x5C, 0x24, 0x30 });
+        Emit(code, { 0x0F, 0x10, 0x64, 0x24, 0x40 });
+        Emit(code, { 0x0F, 0x10, 0x6C, 0x24, 0x50 });
         Emit(code, { 0x48, 0x81, 0xC4 });
         EmitU32(code, 0x60);
         Emit(code, { 0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58, 0x5A, 0x59, 0x58 });
-
-        Emit(code, { 0x48, 0x83, 0xEC, 0x28 });
-        Emit(code, { 0x48, 0xB8 });
-        const std::size_t originalAt = code.size();
+        Emit(code, { 0x49, 0xBB });
+        trampolineAt = code.size();
         EmitU64(code, 0);
-        Emit(code, { 0xFF, 0xD0 });
-        Emit(code, { 0x48, 0x83, 0xC4, 0x28 });
+        Emit(code, { 0x41, 0xFF, 0xE3 });
+        return code;
+    }
 
-        // rsp % 16 == 8 here. Two pushes keep that, sub 0x38 aligns the call.
-        // xmm0 sits past the 32-byte shadow so LeaveGlove cannot clobber a float return.
-        Emit(code, { 0x50, 0x52 });
-        Emit(code, { 0x48, 0x83, 0xEC, 0x38 });
-        Emit(code, { 0x0F, 0x11, 0x44, 0x24, 0x28 });
-        EmitAbsCall(code, reinterpret_cast<const void*>(&LeaveGlove));
-        Emit(code, { 0x0F, 0x10, 0x44, 0x24, 0x28 });
-        Emit(code, { 0x48, 0x83, 0xC4, 0x38 });
-        Emit(code, { 0x5A, 0x58, 0xC3 });
+    bool EnsureStubPage()
+    {
+        if (g_stubPage)
+            return g_leaveStub != nullptr;
 
-        if (code.size() > 480 || originalAt + 8 > code.size())
+        auto* page = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+        if (!page)
+            return false;
+
+        const std::vector<std::uint8_t> leave = BuildLeaveStub();
+        if (leave.empty() || leave.size() > 256)
         {
-            VirtualFree(stub, 0, MEM_RELEASE);
+            VirtualFree(page, 0, MEM_RELEASE);
             return false;
         }
+
+        std::memcpy(page, leave.data(), leave.size());
+        FlushInstructionCache(GetCurrentProcess(), page, leave.size());
+        g_stubPage = page;
+        g_leaveStub = page;
+        return true;
+    }
+
+    bool HookPreserving(std::uint8_t* target, int kind, void*& hooked)
+    {
+        if (!target || !EnsureStubPage())
+            return false;
+
+        auto* page = static_cast<std::uint8_t*>(g_stubPage);
+        auto* stub = page + (kind == kWrapGlove ? 512 : 1024);
+        std::size_t trampolineAt = 0;
+        const std::vector<std::uint8_t> code = BuildEntryStub(kind, trampolineAt);
+        if (code.size() > 480 || trampolineAt + 8 > code.size())
+            return false;
 
         std::memcpy(stub, code.data(), code.size());
 
@@ -368,22 +420,19 @@ namespace
         if (MH_CreateHook(target, stub, &trampoline) != MH_OK || !trampoline)
         {
             MH_RemoveHook(target);
-            VirtualFree(stub, 0, MEM_RELEASE);
             return false;
         }
 
-        std::memcpy(stub + originalAt, &trampoline, sizeof(trampoline));
+        std::memcpy(stub + trampolineAt, &trampoline, sizeof(trampoline));
         FlushInstructionCache(GetCurrentProcess(), stub, code.size());
 
         if (MH_EnableHook(target) != MH_OK)
         {
             MH_RemoveHook(target);
-            VirtualFree(stub, 0, MEM_RELEASE);
             return false;
         }
 
-        g_gloveStub = stub;
-        g_gloveTarget = target;
+        hooked = target;
         return true;
     }
 
@@ -395,12 +444,22 @@ namespace
         if (MH_CreateHook(target, detour, original) != MH_OK)
             return false;
 
-        return MH_EnableHook(target) == MH_OK;
+        if (MH_EnableHook(target) != MH_OK)
+        {
+            MH_RemoveHook(target);
+            return false;
+        }
+
+        return true;
     }
 }
 
 void CustomColor::Install()
 {
+    // M::scan reads the loaded module. patterns.txt replaces a built-in signature by the
+    // name in Patterns::All, and a miss is healed once from that same list. The loader
+    // scans every name in that list against the CS2 DLLs on disk before inject and logs
+    // any that are not unique. Nothing here is a client.dll RVA.
     std::uint8_t* build = M::scan("client.dll", Patterns::BuildModernSkin);
     if (build)
     {
@@ -412,7 +471,8 @@ void CustomColor::Install()
     std::uint8_t* wearSite = M::scan("client.dll", Patterns::CompositeLooseVariable);
     if (wearSite && wearSite[30] == 0xE8)
     {
-        // CompositeLooseVariable: append's rel32 is at +31 (patterns.h).
+        // CompositeLooseVariable: append's rel32 is at +31 (patterns.h). The call
+        // target is resolved from those bytes, not from a fixed address.
         auto* append = M::GetAbsoluteAddress(wearSite + 30, 1);
         if (Hook(append, reinterpret_cast<void*>(&HookAppend), reinterpret_cast<void**>(&g_originalAppend)))
             g_appendTarget = append;
@@ -427,12 +487,18 @@ void CustomColor::Install()
         if (g_glovePawnDisplacement > 0)
         {
             M::RememberHooked(Patterns::CompositeGloves, gloves);
-            if (!HookGloves(gloves))
-            {
-                g_gloveTarget = nullptr;
+            if (!HookPreserving(gloves, kWrapGlove, g_gloveTarget))
                 g_glovePawnDisplacement = 0;
-            }
         }
+    }
+
+    std::uint8_t* legacy = M::scan("client.dll", Patterns::CompositeLegacyWeapon);
+    // Same opening as BuildModernSkin: test rcx, rcx / jz. rcx is the item view.
+    // Other arguments are not read.
+    if (legacy && legacy[0] == 0x48 && legacy[1] == 0x85 && legacy[2] == 0xC9)
+    {
+        M::RememberHooked(Patterns::CompositeLegacyWeapon, legacy);
+        HookPreserving(legacy, kWrapItem, g_legacyTarget);
     }
 }
 
@@ -444,12 +510,15 @@ void CustomColor::Shutdown()
         MH_DisableHook(g_appendTarget);
     if (g_gloveTarget)
         MH_DisableHook(g_gloveTarget);
+    if (g_legacyTarget)
+        MH_DisableHook(g_legacyTarget);
 
     g_buildTarget = nullptr;
     g_appendTarget = nullptr;
     g_gloveTarget = nullptr;
+    g_legacyTarget = nullptr;
     g_originalBuild = nullptr;
     g_originalAppend = nullptr;
     g_glovePawnDisplacement = 0;
-    // The stub stays mapped: a composite thread may still be returning through it.
+    // The stub page stays mapped: a composite thread may still be returning through it.
 }
