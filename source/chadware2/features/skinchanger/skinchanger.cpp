@@ -550,6 +550,12 @@ namespace
         HashFloat(hash, config.wear);
         HashPod(hash, config.statTrakEnabled);
         HashPod(hash, config.statTrakKills);
+        HashPod(hash, config.customColors);
+        if (config.customColors)
+        {
+            for (const std::uint32_t color : config.colors)
+                HashPod(hash, color);
+        }
 
         for (const char c : config.customName)
             HashByte(hash, static_cast<std::uint8_t>(c));

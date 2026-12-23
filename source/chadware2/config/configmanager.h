@@ -353,7 +353,9 @@ namespace internal_config
                 { "stattrak_kills", value.statTrakKills },
                 { "custom_name", value.customName },
                 { "stickers", stickers },
-                { "keychain", Serialize(value.keychain) }
+                { "keychain", Serialize(value.keychain) },
+                { "custom_colors", value.customColors },
+                { "colors", json::array({ value.colors[0], value.colors[1], value.colors[2], value.colors[3] }) }
             };
         }
 
@@ -380,6 +382,20 @@ namespace internal_config
 
             if (const auto keychain = value.find("keychain"); keychain != value.end())
                 Deserialize(*keychain, target.keychain);
+
+            target.customColors = value.value("custom_colors", target.customColors);
+            if (const auto colors = value.find("colors"); colors != value.end() && colors->is_array())
+            {
+                const std::size_t count = (std::min)(colors->size(), target.colors.size());
+                for (std::size_t i = 0; i < count; ++i)
+                {
+                    const json& entry = (*colors)[i];
+                    if (entry.is_number_unsigned())
+                        target.colors[i] = entry.get<std::uint32_t>();
+                    else if (entry.is_number_integer() && entry.get<std::int64_t>() >= 0)
+                        target.colors[i] = static_cast<std::uint32_t>(entry.get<std::int64_t>());
+                }
+            }
         }
 
         static json Serialize(const Config::skin_changer_t& value)

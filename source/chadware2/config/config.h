@@ -53,6 +53,9 @@ namespace Config
         std::string customName;
         std::array<skin_sticker_t, 5> stickers{};
         skin_keychain_t keychain{};
+        // Four composite slots: g_vColor0..3. 0 means "never chosen" (alpha is stored in the top byte).
+        bool customColors = false;
+        std::array<std::uint32_t, 4> colors{};
     };
 
     struct skin_changer_t

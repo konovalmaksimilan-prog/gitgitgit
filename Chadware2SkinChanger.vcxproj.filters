@@ -195,6 +195,9 @@
     <ClCompile Include="source\chadware2\features\skinchanger\skin_application.cpp">
       <Filter>source\chadware2\features\skinchanger</Filter>
     </ClCompile>
+    <ClCompile Include="source\chadware2\features\skinchanger\custom_color.cpp">
+      <Filter>source\chadware2\features\skinchanger</Filter>
+    </ClCompile>
     <ClCompile Include="source\chadware2\features\skinchanger\skinchanger.cpp">
       <Filter>source\chadware2\features\skinchanger</Filter>
     </ClCompile>

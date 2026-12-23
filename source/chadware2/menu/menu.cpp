@@ -1401,11 +1401,6 @@ void RenderMediaWindow() {
     ink(bold, titleSize, ImVec2(textX, titleY), IM_COL32(255, 255, 255, 255), shownTitle.c_str());
     ink(body, artistSize, ImVec2(textX, titleY + titleSize + 1.f), IM_COL32(255, 255, 255, 185), shownArtist.c_str());
 
-    ImGui::SetCursorScreenPos(ImVec2(textX, titleY));
-    ImGui::InvisibleButton("##music_hit", ImVec2(textW, titleSize + body->LegacySize));
-    if (ImGui::IsItemClicked())
-        ImGui::OpenPopup("##music_pick");
-
     const double position = info.session ? ui::media::position_now(info, now) : 0.0;
     float frac = 0.f;
     if (info.session && info.duration > 0.0)
@@ -1532,33 +1527,11 @@ void RenderMediaWindow() {
     dl->AddLine(ImVec2(grip.x - 4.f, grip.y), ImVec2(grip.x, grip.y - 4.f), gripCol, 1.3f);
     dl->AddLine(ImVec2(grip.x, grip.y - 8.f), grip, gripCol, 1.3f);
 
-    bool picking = false;
-    if (ImGui::BeginPopup("##music_pick"))
-    {
-        picking = true;
-        const std::vector<ui::media::Source> music = ui::media::sources();
-        const std::string picked = ui::media::chosen_source();
-        if (music.empty())
-            ImGui::TextUnformatted(Tr("Нет сессий. Запусти Spotify или браузер.", "No sessions. Start Spotify or a browser."));
-        for (const ui::media::Source& src : music)
-        {
-            std::string row = src.title.empty() ? src.id : src.title;
-            if (!src.artist.empty())
-                row += "  —  " + src.artist;
-            const bool on = picked.empty() ? src.id == info.app : src.id == picked;
-            ImGui::PushID(src.id.c_str());
-            if (ImGui::Selectable(row.c_str(), on))
-                ui::media::choose_source(src.id);
-            ImGui::PopID();
-        }
-        ImGui::EndPopup();
-    }
-
     MediaBindsTick();
 
     ImGui::End();
 
-    const bool showDrop = open && !picking && (hovered || overDrop || volumeDrag || glassDrag);
+    const bool showDrop = open && (hovered || overDrop || volumeDrag || glassDrag);
     dropShown = showDrop;
     if (showDrop)
         MediaWindow::set_rect(pos.x, pos.y, size.x, size.y + dropGap + dropH);

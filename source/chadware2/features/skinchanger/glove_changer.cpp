@@ -37,6 +37,9 @@ namespace
     float g_lastSpawnTime = -1.0f;
     std::uint8_t g_lastTeam = 0xFF;
 
+    bool g_lastCustomColors = false;
+    std::uint32_t g_lastColors[4]{};
+
     bool g_appliedCustomGloves = false;
     int g_reapplyFrames = 0;
     int g_mismatchFrames = 0;
@@ -197,6 +200,8 @@ namespace
         g_lastWear = -1.0f;
         g_lastSpawnTime = -1.0f;
         g_lastTeam = 0xFF;
+        g_lastCustomColors = false;
+        std::memset(g_lastColors, 0, sizeof(g_lastColors));
         g_reapplyFrames = 0;
         g_mismatchFrames = 0;
         g_retouchedMismatch = false;
@@ -228,6 +233,8 @@ void GloveChanger::Run(C_CSPlayerPawn* localPawn)
     int paintKit = 0;
     int seed = 0;
     float wear = 0.0001f;
+    bool customColors = false;
+    std::uint32_t colors[4]{};
 
     bool customSelection = Config::GameLive().enabled && definitionIndex != 0;
 
@@ -252,6 +259,12 @@ void GloveChanger::Run(C_CSPlayerPawn* localPawn)
                 paintKit = config.paintKit;
                 seed = (std::clamp)(config.seed, 0, 1000);
                 wear = (std::clamp)(config.wear, 0.0001f, 1.0f);
+                customColors = config.customColors;
+                if (customColors)
+                {
+                    for (int i = 0; i < 4; ++i)
+                        colors[i] = config.colors[i];
+                }
             }
         }
     }
@@ -272,6 +285,8 @@ void GloveChanger::Run(C_CSPlayerPawn* localPawn)
         paintKit != g_lastPaintKit ||
         seed != g_lastSeed ||
         wear != g_lastWear ||
+        customColors != g_lastCustomColors ||
+        (customColors && std::memcmp(colors, g_lastColors, sizeof(g_lastColors)) != 0) ||
         spawnTime != g_lastSpawnTime ||
         team != g_lastTeam;
 
@@ -318,6 +333,8 @@ void GloveChanger::Run(C_CSPlayerPawn* localPawn)
     g_lastPaintKit = paintKit;
     g_lastSeed = seed;
     g_lastWear = wear;
+    g_lastCustomColors = customColors;
+    std::memcpy(g_lastColors, colors, sizeof(g_lastColors));
     g_lastSpawnTime = spawnTime;
     g_lastTeam = team;
 

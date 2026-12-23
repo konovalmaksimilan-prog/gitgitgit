@@ -123,6 +123,7 @@
     <ClCompile Include="source\chadware2\features\skinchanger\knife_model_changer.cpp" />
     <ClCompile Include="source\chadware2\features\skinchanger\knife_animation.cpp" />
     <ClCompile Include="source\chadware2\features\skinchanger\skin_application.cpp" />
+    <ClCompile Include="source\chadware2\features\skinchanger\custom_color.cpp" />
     <ClCompile Include="source\chadware2\features\skinchanger\skinchanger.cpp" />
     <ClCompile Include="source\chadware2\features\skinchanger\weapon_cosmetics.cpp" />
     <ClCompile Include="source\chadware2\features\unboxer\game_inventory.cpp" />

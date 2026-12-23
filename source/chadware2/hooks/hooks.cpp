@@ -8,6 +8,7 @@
 #include "../chadware2.h"
 #include "../features/model_preview/model_preview.h"
 #include "../features/skinchanger/skinchanger.h"
+#include "../features/skinchanger/custom_color.h"
 #include "../features/skinchanger/agent_voice_changer.h"
 #include "../features/skinchanger/music_kit_changer.h"
 #include "../features/skinchanger/knife_animation.h"
@@ -335,6 +336,8 @@ void H::Hooks::init()
 {
     MH_Initialize();
 
+    CustomColor::Install();
+
     AgentVoice::Initialize();
     KnifeAnimation::Initialize();
 
@@ -368,6 +371,7 @@ void H::Hooks::init()
 
 void H::Hooks::shutdown()
 {
+    CustomColor::Shutdown();
     auto restore = [](auto& hook)
         {
             if (hook.IsHooked())
